@@ -275,18 +275,41 @@ def upsert_closet_lines(closets_col, closet_id_base, lines, metadata):
     return closets_written
 
 
+MINE_LOCK_KEY_WIDTH = 3
+
+
+def _mine_lock_path(source_file: str) -> str:
+    """Lock file path for `source_file` — see `mine_lock` for the rationale."""
+    lock_key_source = os.path.normcase(os.path.realpath(os.path.expanduser(source_file)))
+    key = hashlib.sha256(lock_key_source.encode()).hexdigest()[:MINE_LOCK_KEY_WIDTH]
+    return os.path.join(os.path.expanduser("~"), ".mempalace", "locks", f"{key}.lock")
+
+
 @contextlib.contextmanager
 def mine_lock(source_file: str):
     """Cross-platform file lock for mine operations.
 
     Prevents multiple agents from mining the same file simultaneously,
     which causes duplicate drawers when the delete+insert cycle interleaves.
+
+    The key is derived from a fully normalized path, matching
+    `mine_palace_lock`: `realpath` resolves symlinks and `..` segments so
+    the same file reached by two different spellings takes the same lock,
+    and `normcase` folds case on Windows. Hashing the raw string instead
+    let `./a.jsonl` and `/abs/a.jsonl` acquire different locks and mine
+    the same file concurrently.
+
+    The key is truncated to MINE_LOCK_KEY_WIDTH hex chars, bounding the
+    lock directory at 16**3 files. flock leaves the lock file behind on
+    release (unlinking it while another process holds it would break
+    mutual exclusion — the next opener creates a fresh inode), so a
+    full-width key grows one permanent file per distinct path ever mined;
+    that reached 71,935 files on one machine. Unrelated files sharing a
+    shard serialize against each other, which costs nothing here: mining
+    is already serialized per palace by `mine_palace_lock`.
     """
-    lock_dir = os.path.join(os.path.expanduser("~"), ".mempalace", "locks")
-    os.makedirs(lock_dir, exist_ok=True)
-    lock_path = os.path.join(
-        lock_dir, hashlib.sha256(source_file.encode()).hexdigest()[:16] + ".lock"
-    )
+    lock_path = _mine_lock_path(source_file)
+    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
 
     lf = open(lock_path, "w")
     try:

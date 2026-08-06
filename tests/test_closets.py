@@ -139,9 +139,43 @@ class TestMineLock:
         # Sort by entry time and verify the second entry is after the first exit.
         intervals.sort(key=lambda iv: iv[1])
         (_, enter_a, exit_a), (_, enter_b, exit_b) = intervals
-        assert (
-            enter_a < exit_a <= enter_b < exit_b
-        ), f"critical sections overlapped — lock failed to serialize: {intervals}"
+        assert enter_a < exit_a <= enter_b < exit_b, (
+            f"critical sections overlapped — lock failed to serialize: {intervals}"
+        )
+
+    def test_lock_key_is_path_normalized(self, tmp_path):
+        """Two spellings of one file must take the same lock.
+
+        Hashing the raw string let ``./a.jsonl``, ``/abs/a.jsonl`` and a
+        symlink to it acquire three different locks, so concurrent mines
+        of the same file were never actually excluded.
+        """
+        from mempalace.palace import _mine_lock_path
+
+        real = tmp_path / "target.jsonl"
+        real.write_text("x")
+        link = tmp_path / "link.jsonl"
+        link.symlink_to(real)
+        dotted = str(tmp_path / "sub" / ".." / "target.jsonl")
+
+        canonical = _mine_lock_path(str(real))
+        assert _mine_lock_path(dotted) == canonical
+        assert _mine_lock_path(str(link)) == canonical
+
+    def test_lock_key_space_is_bounded(self, tmp_path):
+        """The lock dir must not grow one permanent file per path.
+
+        flock cannot unlink on release without breaking mutual exclusion,
+        so an unbounded key space leaks inodes forever — 71,935 of them
+        on one machine before this was capped.
+        """
+        from mempalace.palace import MINE_LOCK_KEY_WIDTH, _mine_lock_path
+
+        names = {
+            os.path.basename(_mine_lock_path(str(tmp_path / f"f{i}.jsonl"))) for i in range(3000)
+        }
+        assert len(names) <= 16**MINE_LOCK_KEY_WIDTH
+        assert all(len(n) == MINE_LOCK_KEY_WIDTH + len(".lock") for n in names)
 
 
 # ── build_closet_lines ─────────────────────────────────────────────────
@@ -314,15 +348,15 @@ class TestMinerClosetRebuild:
         second_docs = "\n".join(second_pass["documents"]).lower()
         assert "only topic now" in second_docs
         for i in range(15):
-            assert (
-                f"topic {i}\n" not in second_docs
-            ), f"stale 'Topic {i}' from first mine survived the rebuild"
+            assert f"topic {i}\n" not in second_docs, (
+                f"stale 'Topic {i}' from first mine survived the rebuild"
+            )
         # Numbered closets that existed only in the larger first run must be gone.
         leftover = first_ids - set(second_pass["ids"])
         for stale_id in leftover:
-            assert not col.get(ids=[stale_id])[
-                "ids"
-            ], f"orphan closet {stale_id} from larger first run survived purge"
+            assert not col.get(ids=[stale_id])["ids"], (
+                f"orphan closet {stale_id} from larger first run survived purge"
+            )
 
 
 # ── _extract_drawer_ids_from_closet ───────────────────────────────────
@@ -623,9 +657,9 @@ class TestDiaryIngest:
 
         # No state file inside the user's diary dir.
         for entry in diary_dir.iterdir():
-            assert (
-                "diary_ingest" not in entry.name
-            ), f"state file leaked into user diary dir: {entry}"
+            assert "diary_ingest" not in entry.name, (
+                f"state file leaked into user diary dir: {entry}"
+            )
 
         # State file does exist under ~/.mempalace/state/.
         state_path = _state_file_for(str(palace_dir), diary_dir.resolve())
@@ -826,7 +860,7 @@ class TestTunnels:
         assert not errors, f"worker raised: {errors}"
         tunnels = list_tunnels()
         assert len(tunnels) == 5, (
-            f"expected 5 concurrent tunnels, got {len(tunnels)} — " "write race dropped some"
+            f"expected 5 concurrent tunnels, got {len(tunnels)} — write race dropped some"
         )
 
     def test_created_at_is_timezone_aware(self):
